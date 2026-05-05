@@ -1,4 +1,5 @@
 import { WebContainer } from '@webcontainer/api';
+import { useEditorStore } from '../store/useEditorStore';
 
 /** @type {import('@webcontainer/api').WebContainer}  */
 let webcontainerInstance = null;
@@ -8,22 +9,31 @@ let bootPromise = null; // Tracks the booting state to prevent React StrictMode 
 // 1. Boot Engine (Singleton Pattern)
 // ==========================================
 export const bootWebContainer = async () => {
-  // If it's already fully booted, return the instance
-  if (webcontainerInstance) {
-    return webcontainerInstance;
-  }
-  
-  // If it is CURRENTLY booting (e.g., React StrictMode fired twice), 
-  // wait for that existing process to finish instead of starting a new one
-  if (bootPromise) {
-    return bootPromise;
+  // SAFETY CHECK: Ensure browser security headers are active
+  if (!window.crossOriginIsolated) {
+    throw new Error(
+      "Browser security headers missing! Check your vite.config.js for COOP/COEP headers and do a Hard Refresh."
+    );
   }
 
-  // Otherwise, start the boot process and store the promise
+  // If it's already fully booted, return the instance
+  if (webcontainerInstance) return webcontainerInstance;
+  
+  // If it is currently booting, wait for that process to finish
+  if (bootPromise) return bootPromise;
+
   console.log('Booting WebContainer...');
   bootPromise = WebContainer.boot().then(instance => {
     webcontainerInstance = instance;
     console.log('WebContainer Booted Successfully!');
+
+    // Catch when a web server (like Express or Vite) starts inside the WebContainer
+    instance.on('server-ready', (port, url) => {
+      console.log(`Live Preview Server Ready on port ${port}: ${url}`);
+      // Send the dynamic URL to the Zustand store so the PreviewPanel can render it
+      useEditorStore.getState().setPreviewUrl(url);
+    });
+
     return instance;
   });
 
@@ -68,9 +78,7 @@ export const mountFilesToContainer = async (container, zustandFiles) => {
       // Traverse and build nested directories in the tree object
       for (let i = 0; i < pathParts.length - 1; i++) {
         const part = pathParts[i];
-        if (!currentLevel[part]) {
-          currentLevel[part] = { directory: {} };
-        }
+        if (!currentLevel[part]) currentLevel[part] = { directory: {} };
         currentLevel = currentLevel[part].directory;
       }
       
@@ -82,7 +90,6 @@ export const mountFilesToContainer = async (container, zustandFiles) => {
     }
   });
 
-  // Mount the generated tree to the virtual file system
   console.log('Syncing files to WebContainer...');
   await container.mount(tree);
 };
