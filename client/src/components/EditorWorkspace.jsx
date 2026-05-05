@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
 import { 
   Folder, FileJson, FileCode2, FileType2, ChevronRight, ChevronDown, 
   Search, GitBranch, Play, Terminal, LayoutPanelLeft, Sparkles, 
   Settings, Bell, Share2, X, Cpu, FileText
 } from 'lucide-react';
+
+// Collaboration Imports (Yjs)
+import * as Y from 'yjs';
+import { WebrtcProvider } from 'y-webrtc';
+import { MonacoBinding } from 'y-monaco';
+import randomColor from 'randomcolor';
 
 // Component Imports
 import TerminalPanel from './TerminalPanel';
@@ -60,10 +66,7 @@ const FileTreeNode = ({ fileId, level = 0 }) => {
 
       {isFolder && isOpen && children.length > 0 && (
         <div className="flex flex-col w-full relative">
-          <div 
-            className="absolute left-0 top-0 bottom-0 w-[1px] bg-white/5" 
-            style={{ left: `${(level * 12) + 14}px` }} 
-          />
+          <div className="absolute left-0 top-0 bottom-0 w-[1px] bg-white/5" style={{ left: `${(level * 12) + 14}px` }} />
           {children.map(child => (
             <FileTreeNode key={child.id} fileId={child.id} level={level + 1} />
           ))}
@@ -84,6 +87,70 @@ const EditorWorkspace = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activePanel, setActivePanel] = useState('TERMINAL');
 
+  // --- COLLABORATION REFS ---
+  const editorRef = useRef(null);
+  const ydocRef = useRef(null);
+  const providerRef = useRef(null);
+  const bindingRef = useRef(null);
+
+  // 1. Initialize the P2P Room on Mount
+  useEffect(() => {
+    // Create the Yjs document
+    const ydoc = new Y.Doc();
+    ydocRef.current = ydoc;
+
+    // Connect to a public WebRTC signaling server in a specific "room"
+    // (In production, you'd use a dynamic room ID from the URL)
+    const provider = new WebrtcProvider('cloudcode-next-global-room', ydoc, {
+      signaling: ['wss://signaling.yjs.dev', 'wss://y-webrtc-signaling-eu.herokuapp.com']
+    });
+    providerRef.current = provider;
+
+    // Assign a random color and name to THIS specific browser window
+    provider.awareness.setLocalStateField('user', {
+      name: `Dev-${Math.floor(Math.random() * 1000)}`,
+      color: randomColor({ luminosity: 'light' })
+    });
+
+    // Cleanup on unmount
+    return () => {
+      provider.disconnect();
+      ydoc.destroy();
+    };
+  }, []);
+
+  // 2. Bind Yjs to Monaco whenever the active file changes
+  useEffect(() => {
+    if (!editorRef.current || !ydocRef.current || !activeFile) return;
+
+    // Destroy the previous binding if switching files
+    if (bindingRef.current) {
+      bindingRef.current.destroy();
+    }
+
+    // Get a specific "Text" node in the Yjs document just for this file
+    const ytext = ydocRef.current.getText(activeFileId);
+
+    // Seed initial content if the Yjs node is empty
+    if (ytext.toString() === '') {
+      ytext.insert(0, activeFile.content || '');
+    }
+
+    // Bind Yjs to the Monaco Editor model
+    bindingRef.current = new MonacoBinding(
+      ytext,
+      editorRef.current.getModel(),
+      new Set([editorRef.current]),
+      providerRef.current.awareness
+    );
+
+  }, [activeFileId, activeFile]);
+
+  // Capture the editor instance when it loads
+  const handleEditorDidMount = (editor, monaco) => {
+    editorRef.current = editor;
+  };
+
   return (
     <div className="flex flex-col h-screen w-full bg-[#09090b] text-gray-300 font-sans overflow-hidden selection:bg-blue-500/30">
       
@@ -91,9 +158,9 @@ const EditorWorkspace = () => {
       <div className="h-11 bg-[#09090b] border-b border-white/10 flex items-center justify-between px-4 shrink-0 shadow-sm z-20">
         <div className="flex items-center gap-6">
           <div className="flex gap-2">
-            <div className="w-3 h-3 rounded-full bg-[#ff5f56] hover:bg-[#ff5f56]/80 cursor-pointer shadow-sm"></div>
-            <div className="w-3 h-3 rounded-full bg-[#ffbd2e] hover:bg-[#ffbd2e]/80 cursor-pointer shadow-sm"></div>
-            <div className="w-3 h-3 rounded-full bg-[#27c93f] hover:bg-[#27c93f]/80 cursor-pointer shadow-sm"></div>
+            <div className="w-3 h-3 rounded-full bg-[#ff5f56] cursor-pointer"></div>
+            <div className="w-3 h-3 rounded-full bg-[#ffbd2e] cursor-pointer"></div>
+            <div className="w-3 h-3 rounded-full bg-[#27c93f] cursor-pointer"></div>
           </div>
           <div className="flex items-center text-xs text-gray-400 font-medium tracking-wide">
             <Cpu size={14} className="text-blue-500 mr-2" />
@@ -183,8 +250,10 @@ const EditorWorkspace = () => {
                     height="100%"
                     language={activeFile.language || 'javascript'}
                     theme="vs-dark"
-                    value={activeFile.content || ''}
+                    // We remove `value` here so Yjs fully controls the model content,
+                    // but we still capture manual typed changes for our local Zustand store
                     onChange={(value) => updateFileContent(activeFile.id, value)}
+                    onMount={handleEditorDidMount}
                     options={{
                       minimap: { enabled: false },
                       fontSize: 14,
